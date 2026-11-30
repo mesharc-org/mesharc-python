@@ -1658,9 +1658,13 @@ class MeshArc:
 
     def export(self, project_id: str, path: str, dataset: str = "pages", fmt: str = "jsonl",
                run_id: Optional[str] = None, urls: Optional[Iterable[str]] = None) -> str:
-        """Stream a dataset (pages, markdown, changes, fields, sitemap) to ``path`` as jsonl or csv.
+        """Stream a dataset to ``path``. Returns ``path``.
 
-        ``urls`` restricts the export to those pages. Returns ``path``.
+        ``dataset`` is pages, markdown, changes, fields, sitemap, rows, row-events,
+        llms or llms-full; ``fmt`` is jsonl, csv or txt. The API refuses some pairs:
+        llms and llms-full come only as txt, txt only for those two, and markdown
+        only as jsonl. ``urls`` restricts the export to those pages (rows and
+        row-events always cover the whole project).
         """
         if urls:
             return _download(self._h, "POST", f"/projects/{project_id}/export", path,

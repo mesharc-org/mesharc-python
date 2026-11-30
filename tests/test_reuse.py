@@ -26,10 +26,13 @@ class _Arc:
     def __init__(self, age_s=0.0, rows=None):
         self.keys, self._age, self._rows = [], age_s, rows
 
+    def scrape_one(self, url, idempotency_key=None, **_kw):
+        self.keys.append(idempotency_key)
+        page = {"url": url, "status": 200, "words": 5, "markdown": "m", "crawledAt": _ago(self._age)}
+        return {"id": "s1", "status": "done", "data": [page]}
+
     def scrape(self, urls, idempotency_key=None, **_kw):
         self.keys.append(idempotency_key)
-        if isinstance(urls, str):
-            return {"url": urls, "status": 200, "words": 5, "markdown": "m", "crawledAt": _ago(self._age)}
         rows = self._rows or [{"url": u, "status": "ok", "words": 5, "markdown": "m"} for u in urls]
         return {"id": "b1", "status": "done", "finishedAt": _ago(self._age), "pages": rows}
 
