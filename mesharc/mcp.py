@@ -972,6 +972,15 @@ def _cost(obj):
     return len(json.dumps(obj, ensure_ascii=False))
 
 
+def _copy_run(page):
+    """The run a stored page's copy came from: its version with the same
+    crawl time, else the newest version's; None when it has no versions."""
+    versions = [v for v in (page.get("versions") or []) if isinstance(v, dict)] if isinstance(page, dict) else []
+    same = [v for v in versions if page.get("crawledAt") and v.get("crawledAt") == page.get("crawledAt")]
+    pick = (same or versions or [{}])[0]
+    return pick.get("runId")
+
+
 def _scrape_one_url(s, url, cfg, formats, key, budget):
     """One URL read through the API's synchronous path, as (page, job id).
 
@@ -982,10 +991,12 @@ def _scrape_one_url(s, url, cfg, formats, key, budget):
     as a job. Locally the read is waited for as `scrape` waits: polled every
     3 s for up to an hour.
     """
+    polled = False
     if budget is None:
         out = s.scrape_one(url, config=cfg, formats=formats, idempotency_key=key, wait=False)
         if _running(out.get("status")):
-            out = s.batch(out["id"], formats=formats, wait=True)
+            # batch() logs what a limit held back once the job is done.
+            out, polled = s.batch(out["id"], formats=formats, wait=True), True
     else:
         out = s.scrape_one(url, config=cfg, formats=formats, idempotency_key=key,
                            timeout_s=int(max(1, min(60, budget))), wait=False)
@@ -994,9 +1005,10 @@ def _scrape_one_url(s, url, cfg, formats, key, budget):
     if out.get("status") != "done":
         raise MeshArcError(502, out.get("error") or f"scrape {out.get('status')}", "job_failed")
     page = (out.get("data") or [{}])[0]
-    # Logged as the client's scrape_one logs them: the answer's notices, or
-    # the page's own limit (the answer carries the page's limit as well).
-    _tell(out if out.get("notices") else page)
+    if not polled:
+        # Logged as the client's scrape_one logs them: the answer's notices,
+        # or the page's own limit (the answer carries the page's limit too).
+        _tell(out if out.get("notices") else page)
     return page, out.get("id")
 
 
@@ -2871,10 +2883,9 @@ def list_pages(project_id: ProjectId,
             page = _client().page(project_id, url, run_id)
             # Reading on names the run this copy came from, so a run that
             # finishes between two reads cannot hand over the rest of another
-            # copy. The versions are newest first, and without run_id the page
-            # is the newest copy: the first version's run.
-            versions = page.get("versions") if isinstance(page, dict) else None
-            run = run_id or (versions[0].get("runId") if versions and isinstance(versions[0], dict) else None)
+            # copy: the version crawled when this copy was, else the newest
+            # (without run_id the API answers with the newest copy).
+            run = run_id or _copy_run(page)
             more = (f"call list_pages again with the same url, run_id='{run}' and" if run
                     else "call list_pages again with the same url and")
             return _trim_page(page, offset, more)

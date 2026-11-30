@@ -104,6 +104,40 @@ def test_list_pages_reads_on_in_the_run_its_copy_came_from(monkeypatch):
     assert "run_id='r-old'" in asked["markdown"], "a run asked for is the run read on in"
 
 
+def test_list_pages_names_the_run_of_the_copy_it_read_not_just_the_newest(monkeypatch):
+    """Matched by crawl time, so the run named is this copy's whatever order
+    the versions come in -- a newer blocked run listed first, say."""
+    page = dict(_long(), crawledAt="2026-11-01T00:00:00Z",
+                versions=[{"runId": "r-blocked", "crawledAt": "2026-11-30T00:00:00Z", "status": "blocked"},
+                          {"runId": "r-read", "crawledAt": "2026-11-01T00:00:00Z", "status": "ok"}])
+    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=page))
+    out = mcp_mod.list_pages("p" * 32, url="https://x.test/long")
+    assert "run_id='r-read'" in out["markdown"]
+
+
+def test_a_polled_scrape_logs_what_a_limit_held_back_once(monkeypatch):
+    """batch() logs the finished job's notices; the helper does not log them
+    again (it did once, in review)."""
+    told = []
+    monkeypatch.setattr(mcp_mod, "_tell", lambda answer: told.append(answer) or answer)
+
+    class _Polled(_Arc):
+        def scrape_one(self, url, **_kw):
+            return {"id": "s1", "status": "running", "data": []}
+
+        def batch(self, _id, **_kw):
+            return {"id": "s1", "kind": "scrape", "status": "done", "data": [dict(_long())],
+                    "notices": [{"message": "credits ran short"}]}
+
+    monkeypatch.setattr(mcp_mod, "_budget", lambda: None)
+    monkeypatch.setattr(mcp_mod, "_client", lambda: _Polled())
+    mcp_mod.scrape_urls(["https://x.test/long"])
+    assert told == [], "polled: batch() already logged it"
+    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
+    mcp_mod.scrape_urls(["https://x.test/long"])
+    assert len(told) == 1, "done in the request: logged here, once"
+
+
 def test_reading_a_project_page_on_through_its_own_hints_gives_back_the_whole_page(monkeypatch):
     monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
     got, offset = "", 0
