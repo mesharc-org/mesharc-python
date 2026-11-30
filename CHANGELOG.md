@@ -6,6 +6,8 @@ All notable changes to this package are recorded here. The format follows
 
 ## Unreleased
 
+## 0.7.14 - 2026-11-30
+
 ### Added
 
 - **A page longer than 12,000 characters can be read to the end.** One page's bodies still come back up to 12,000 characters at a time, but the cut now names a call and the `offset` that read on, and `list_pages` (with `url`) and `get_job` (a crawl's page, a one-URL scrape or a `full=true` read) take that `offset`. Reading on costs nothing and reads the same copy: `list_pages` names the run the page came from, and a scraped page points to `get_job`, which reads the stored result back (kept a day) rather than fetching the page again. To give it that, a one-URL `scrape_urls` now keeps the job id of its read; how long it waits is unchanged. `scrape_urls` takes no `offset` itself: a repeated scrape can fetch, and charge, again. Until now the cut only said how much was left, and an assistant could not reach the rest.
