@@ -56,8 +56,12 @@ from mesharc import MeshArc, MeshArcError, MeshArcTimeoutError, __version__
 from mesharc import _running
 # How a hosted call keeps the client's retries inside its budget.
 from mesharc import _retry_until
+# What a limit held back, logged as the client logs it.
+from mesharc import _tell
 
-# One page asked for on its own: how much of its body comes back.
+# One page asked for on its own: how much of its body comes back in one
+# read. A longer body is read in parts: `offset` starts the next read where
+# the last one stopped, and the cut says how to ask for it.
 MARKDOWN_CAP = 12_000
 # A multi-page result: how many pages carry an excerpt, and how many
 # characters of excerpt the whole answer gets to spend between them. The cap
@@ -132,6 +136,10 @@ FetchConfig = Annotated[dict | None, Field(
 ParseDocuments = Annotated[bool, Field(
     description="Read PDF (a scanned one by OCR) and Word (.docx) URLs as text (default true). A "
                 "parse_documents key in config wins.")]
+Offset = Annotated[int, Field(
+    ge=0, description="With url: where to start reading the page's bodies, in characters; 0 (default) is the "
+                      "start. A page longer than 12,000 characters is cut, and the cut gives the offset that "
+                      "reads on.")]
 
 
 # What each tool answers, as output schemas. Every field is optional and any
@@ -779,14 +787,30 @@ def _budget():
         return WAIT_DEFAULT_S
 
 
-def _trim_page(p):
-    """One page, as a single-page tool returns it: all of it, bodies capped."""
+def _trim_page(p, offset=0, more=None):
+    """One page, as a single-page tool returns it: all of it, bodies capped.
+
+    Each body is read from `offset` for up to MARKDOWN_CAP characters, so a
+    longer page is read in parts. `more` is how the calling tool reads on --
+    "call list_pages again with the same url and" -- and the cut ends with it
+    and the next offset, so an assistant can read the rest instead of telling
+    the person the page was cut off (demo recording, 27 Nov 2026).
+    """
     if isinstance(p, dict):
         for k in ("markdown", "text", "cleanHtml", "html"):
-            if isinstance(p.get(k), str) and len(p[k]) > MARKDOWN_CAP:
-                p[k] = p[k][:MARKDOWN_CAP] + (
-                    f"\n… [{len(p[k]) - MARKDOWN_CAP} more characters; "
-                    f"{MARKDOWN_CAP:,} is the cap for one page]")
+            body = p.get(k)
+            if not isinstance(body, str):
+                continue
+            if offset and offset >= len(body):
+                p[k] = f"[offset {offset:,} is past the end: this body has {len(body):,} characters]"
+                continue
+            body = body[offset:]
+            if len(body) > MARKDOWN_CAP:
+                how = f"; {more} offset={offset + MARKDOWN_CAP} to read on" if more else ""
+                body = body[:MARKDOWN_CAP] + (
+                    f"\n… [{len(body) - MARKDOWN_CAP} more characters; "
+                    f"{MARKDOWN_CAP:,} is the cap for one page{how}]")
+            p[k] = body
         p.pop("response", None)
         # How the markdown was made -- the same on every page read alike --
         # under the name that says so: as `fingerprint` it read as the page's
@@ -948,24 +972,67 @@ def _cost(obj):
     return len(json.dumps(obj, ensure_ascii=False))
 
 
-def _one_page(page, started=None):
+def _copy_run(page):
+    """The run a stored page's copy came from: its version with the same
+    crawl time, else the newest version's; None when it has no versions."""
+    versions = [v for v in (page.get("versions") or []) if isinstance(v, dict)] if isinstance(page, dict) else []
+    same = [v for v in versions if page.get("crawledAt") and v.get("crawledAt") == page.get("crawledAt")]
+    pick = (same or versions or [{}])[0]
+    return pick.get("runId")
+
+
+def _scrape_one_url(s, url, cfg, formats, key, budget):
+    """One URL read through the API's synchronous path, as (page, job id).
+
+    The id is what get_job reads the page back by, so a long page can be read
+    on for free; the client's own `scrape` returns only the page. Hosted, the
+    API's hold is the whole wait (`budget`, 60 s at most) and an unfinished
+    read raises MeshArcTimeoutError with its id, for the caller to hand back
+    as a job. Locally the read is waited for as `scrape` waits: polled every
+    3 s for up to an hour.
+    """
+    polled = False
+    if budget is None:
+        out = s.scrape_one(url, config=cfg, formats=formats, idempotency_key=key, wait=False)
+        if _running(out.get("status")):
+            # batch() logs what a limit held back once the job is done.
+            out, polled = s.batch(out["id"], formats=formats, wait=True), True
+    else:
+        out = s.scrape_one(url, config=cfg, formats=formats, idempotency_key=key,
+                           timeout_s=int(max(1, min(60, budget))), wait=False)
+        if _running(out.get("status")):
+            raise MeshArcTimeoutError(f"scrape {out.get('id')} is still {out.get('status')}", out.get("id"))
+    if out.get("status") != "done":
+        raise MeshArcError(502, out.get("error") or f"scrape {out.get('status')}", "job_failed")
+    page = (out.get("data") or [{}])[0]
+    if not polled:
+        # Logged as the client's scrape_one logs them: the answer's notices,
+        # or the page's own limit (the answer carries the page's limit too).
+        _tell(out if out.get("notices") else page)
+    return page, out.get("id")
+
+
+def _one_page(page, started=None, offset=0, more=None):
     """A one-URL scrape's answer, whether it came back in the call or through
     get_job: the page, trimmed, with its limit notice and whether it was a
     read made earlier."""
-    page = _trim_page(page)
+    page = _trim_page(page, offset, more)
     out = {"status": "done", "urls": 1, "pages": [page]}
     if started is not None:
         out = _mark_reused(out, page.get("crawledAt") if isinstance(page, dict) else None, started)
     return _with_notice(out, _limit_notice(page=page))
 
 
-def _extract_result(r, cfg=None):
+def _extract_result(r, cfg=None, offset=0):
     """A `full=true` read's answer, from the call or through get_job: the page
     without its link list, and only the settings this call set (the run's
     settings are about a hundred keys, most of them defaults; MCP testing,
-    10 Nov 2026). get_project with no project_id lists them all."""
+    10 Nov 2026). get_project with no project_id lists them all. The rest of
+    a long page is read through get_job, which reads the stored result for
+    free; a second full read would fetch and charge again."""
     if r.get("page"):
-        r["page"] = _trim_page(r["page"])
+        more = f"call get_job with kind='extract', id='{r['id']}' and" if r.get("id") else None
+        r["page"] = _trim_page(r["page"], offset, more)
         r["page"].pop("links", None)
     if isinstance(r.get("config"), dict):
         r["config"] = {k: v for k, v in r["config"].items() if k in (cfg or {})}
@@ -1415,6 +1482,8 @@ def _safe(fn):
                   "is reported as blocked and is free. A short page is rendered once to see what its scripts add "
                   "(example.com adds five languages), and kept at 4 when they add text; config {\"render_js\": "
                   "\"never\"} reads only what the server sent, at 1.\n"
+                  "Long pages: one URL's bodies come back up to 12,000 characters at a time; the cut names the "
+                  "get_job call and offset that read on, for free.\n"
                   "Lists: a list runs as one batch. If it outlasts the connection's time limit, a job comes back "
                   "for get_job, and sending the same list again within ten minutes returns that batch, marked "
                   "reused with its ageSeconds; after that, or with force_refresh=true, the URLs are read again.\n"
@@ -1467,19 +1536,24 @@ def scrape_urls(urls: Annotated[list[str], Field(
                 # job for get_job, as a batch is. Unbounded, the client polled
                 # for an hour and the caller's own timeout ended the call with
                 # nothing to come back to (MCP re-test 7, 12 Nov 2026). The
-                # API's hold is the whole wait: `timeout=0` hands the job back
-                # as soon as the request returns unfinished, where a poll of
-                # its own after the hold made it twice the wait (~90 s).
+                # API's hold is the whole wait: the job is handed back as soon
+                # as the request returns unfinished (`_scrape_one_url`), where
+                # a poll of its own after the hold made it twice the wait
+                # (~90 s).
                 budget = _budget()
                 try:
-                    page = (s.scrape(urls[0], config=cfg, formats=formats, idempotency_key=key) if budget is None
-                            else s.scrape_one(urls[0], config=cfg, formats=formats, idempotency_key=key,
-                                              timeout_s=int(max(1, min(60, budget))), timeout=0))
+                    page, job_id = _scrape_one_url(s, urls[0], cfg, formats, key, budget)
                 except MeshArcTimeoutError as exc:
                     if budget is None:
                         raise
                     return _still_running("batch", getattr(exc, "job_id", "") or "")
-                return _one_page(page, started)
+                # The rest of a long page is read back through get_job: free,
+                # and the same read. scrape_urls takes no offset of its own: a
+                # repeated call only lands on this read inside the same
+                # ten-minute window of its key, so it could fetch (and charge)
+                # again, and the parts not line up.
+                return _one_page(page, started,
+                                 more=f"call get_job with kind='batch', id='{job_id}' and" if job_id else None)
             # A list is a batch, and `scrape` waits for every row -- for up to
             # an hour by default. Hosted, that wait is bounded and the batch id
             # comes back instead, for get_job to pick up.
@@ -2781,8 +2855,8 @@ def list_runs(project_id: ProjectId,
                   "run_id from list_runs picks the run; empty is the latest full run, and a newer re-crawl of "
                   "listed pages is named as newerPartialRun.\n"
                   "Limits: a listing has up to 500 rows, shallowest first, so use q to reach pages past them. A "
-                  "page read in full has each body capped at 12,000 characters, and a URL the runs did not store "
-                  "answers 404.\n"
+                  "page read in full gives each body up to 12,000 characters at a time; the cut gives the offset "
+                  "that reads on. A URL the runs did not store answers 404.\n"
                   "Read-only and free: it reads stored data and never fetches.")
 def list_pages(project_id: ProjectId,
                run_id: Annotated[str | None, Field(
@@ -2797,13 +2871,24 @@ def list_pages(project_id: ProjectId,
                = "content",
                url: Annotated[str | None, Field(
                    description="One page's full URL, as a listing shows it, to read that page in full; omit to "
-                               "list.")] = None) -> PagesOut:
+                               "list.")] = None,
+               offset: Offset = 0) -> PagesOut:
     def go():
         if q and url:
             return {"error": "give q (find pages) or url (read one page), not both", "code": "validation"}
+        if offset and not url:
+            return {"error": "offset reads on in one page: give it with url", "code": "validation"}
         if url:
             # What get_page did until 0.6.0: one page in full, bodies capped.
-            return _trim_page(_client().page(project_id, url, run_id))
+            page = _client().page(project_id, url, run_id)
+            # Reading on names the run this copy came from, so a run that
+            # finishes between two reads cannot hand over the rest of another
+            # copy: the version crawled when this copy was, else the newest
+            # (without run_id the API answers with the newest copy).
+            run = run_id or _copy_run(page)
+            more = (f"call list_pages again with the same url, run_id='{run}' and" if run
+                    else "call list_pages again with the same url and")
+            return _trim_page(page, offset, more)
         if q:
             return _client().search(project_id, q, mode=mode, run_id=run_id)
         r = _client().pages(project_id, run_id)
@@ -2918,7 +3003,11 @@ def get_job(kind: Annotated[Literal["crawl", "run", "batch", "extract", "search"
             url: Annotated[str | None, Field(
                 description="Crawls only: one page's URL from the crawl's index.")] = None,
             cursor: Annotated[str | None, Field(
-                description="Crawls only: the cursor the previous answer returned.")] = None) -> JobOut:
+                description="Crawls only: the cursor the previous answer returned.")] = None,
+            offset: Annotated[int, Field(
+                ge=0, description="One page only (a crawl's url, a one-URL scrape_urls or a full=true read): "
+                                  "where to start reading its bodies, in characters; the cut of a long page "
+                                  "gives the offset that reads on, for free. Default 0.")] = 0) -> JobOut:
     """The other half of a bounded wait, and the way into a large crawl.
 
     A tool that stopped waiting has to leave something to come back to, and
@@ -2932,6 +3021,11 @@ def get_job(kind: Annotated[Literal["crawl", "run", "batch", "extract", "search"
     stored. `cursor` is the next window of pages.
     """
     def go():
+        if offset and kind not in ("crawl", "batch", "extract"):
+            return {"error": "offset reads on in one page: a crawl's url, a one-URL scrape or a full=true read",
+                    "code": "validation"}
+        if offset and kind == "crawl" and not url:
+            return {"error": "offset reads on in one page: give it with url", "code": "validation"}
         s = _client()
         if kind == "crawl":
             job = s.get_crawl(id)
@@ -2942,7 +3036,7 @@ def get_job(kind: Annotated[Literal["crawl", "run", "batch", "extract", "search"
                 page = job.page(url)
                 if isinstance(page, dict):
                     page.pop("links", None)
-                return _trim_page(page)
+                return _trim_page(page, offset, "call get_job again with the same url and")
             if _running(job.envelope.get("status")) and not cursor:
                 return _still_running("crawl", id, job.envelope.get("counts"))
             # Finished, however it finished -- `error` and `cancelled` included.
@@ -2967,13 +3061,17 @@ def get_job(kind: Annotated[Literal["crawl", "run", "batch", "extract", "search"
                     return _still_running("batch", id)
                 if b.get("status") != "done" or not b.get("data"):
                     raise MeshArcError(502, b.get("error") or f"the scrape {b.get('status')}", "job_failed")
-                return _one_page(b["data"][0])
+                return _one_page(b["data"][0], offset=offset,
+                                 more=f"call get_job with kind='batch', id='{id}' and")
+            if offset:
+                return {"error": "offset reads on in one page: a batch is answered with excerpts; a one-URL "
+                                 "scrape_urls reads one page", "code": "validation"}
             return _batch_result(b)
         if kind == "extract":
             r = s.get_extract(id)
             if _running(r.get("status")):
                 return _still_running("extract", id)
-            return _extract_result(r)
+            return _extract_result(r, offset=offset)
         if kind == "search":
             out = s.get_search(id)
             status = out.get("status")

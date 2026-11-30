@@ -10,26 +10,24 @@ from mesharc import mcp as mcp_mod
 
 
 class _Slow:
-    """A client whose page is still being read: scrape_one and extract run
-    out of time, as a walled page does on the server."""
+    """A client whose page is still being read: scrape_one answers
+    unfinished and extract runs out of time, as a walled page does on the
+    server. `envelope` is what the job reads as afterwards."""
 
     def __init__(self, envelope=None, extract=None):
         self.asked, self.cancelled = [], []
         self._envelope, self._extract = envelope, extract
 
     def scrape_one(self, url, **kw):
-        self.asked.append(("scrape_one", kw.get("timeout_s"), kw.get("timeout")))
-        raise MeshArcTimeoutError("scrape j1 is still running", "j1")
-
-    def scrape(self, url, **kw):
-        self.asked.append(("scrape", kw.get("timeout")))
-        return {"url": url, "status": "ok", "words": 5, "markdown": "m"}
+        self.asked.append(("scrape_one", kw.get("timeout_s"), kw.get("wait")))
+        return {"id": "j1", "status": "running", "data": []}
 
     def extract(self, url, **kw):
         self.asked.append(("extract", kw.get("timeout")))
         raise MeshArcTimeoutError("extraction x1 is still running", "x1")
 
-    def batch(self, job_id, **_kw):
+    def batch(self, job_id, **kw):
+        self.asked.append(("batch", kw.get("wait")))
         return self._envelope
 
     def get_extract(self, job_id):
@@ -55,7 +53,8 @@ def test_one_url_past_the_wait_is_a_job_and_the_wait_is_the_budget(monkeypatch, 
     monkeypatch.setattr(mcp_mod, "_client", lambda: slow)
     out = mcp_mod.scrape_urls(["https://walled.test/"])
     assert out["status"] == "running" and out["job"] == {"kind": "batch", "id": "j1"}
-    assert slow.asked == [("scrape_one", 7, 0)], "the API holds the request for the wait, and nothing polls after it"
+    assert slow.asked == [("scrape_one", 7, False)], \
+        "the API holds the request for the wait, and nothing polls after it"
 
 
 def test_one_url_comes_back_within_the_wait_against_an_api_that_holds_it(monkeypatch, hosted):
@@ -94,12 +93,15 @@ def test_one_url_comes_back_within_the_wait_against_an_api_that_holds_it(monkeyp
 
 
 def test_one_url_in_stdio_waits_as_it_always_did(monkeypatch):
-    slow = _Slow()
+    """Locally the page is waited for, as the client's own scrape waits: the
+    job the API answered unfinished is polled until it is done."""
+    page = {"url": "https://ok.test/", "status": "ok", "words": 5, "markdown": "m"}
+    slow = _Slow(envelope={"id": "j1", "kind": "scrape", "status": "done", "data": [page]})
     monkeypatch.setattr(mcp_mod, "_budget", lambda: None)
     monkeypatch.setattr(mcp_mod, "_client", lambda: slow)
     out = mcp_mod.scrape_urls(["https://ok.test/"])
     assert out["status"] == "done" and out["pages"][0]["url"] == "https://ok.test/"
-    assert slow.asked == [("scrape", None)]
+    assert slow.asked == [("scrape_one", None, False), ("batch", True)]
 
 
 def test_a_full_read_past_the_wait_is_an_extract_job(monkeypatch, hosted):

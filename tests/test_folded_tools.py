@@ -83,9 +83,9 @@ class _Client:
         self.calls.append(("extract", url, config))
         return {"id": "x1", "status": "done", "page": {"url": url, "markdown": "m" * 20_000, "links": ["a"]}}
 
-    def scrape(self, url, config=None, formats="markdown", idempotency_key=None, timeout=None):
-        self.calls.append(("scrape", url, formats))
-        return {"url": url, "markdown": "body"}
+    def scrape_one(self, url, config=None, formats="markdown", idempotency_key=None, wait=True, **_kw):
+        self.calls.append(("scrape_one", url, formats))
+        return {"id": "s1", "status": "done", "data": [{"url": url, "markdown": "body"}]}
 
     def get_crawl(self, crawl_id):
         self.calls.append(("get_crawl", crawl_id))
@@ -182,7 +182,7 @@ def test_full_refuses_a_list_rather_than_reading_one_of_it(client):
 
 def test_without_full_one_url_is_still_a_plain_scrape(client):
     out = mcp_mod.scrape_urls(["https://example.com/a"])
-    assert client.calls[0][0] == "scrape" and out["status"] == "done"
+    assert client.calls[0][0] == "scrape_one" and out["status"] == "done"
 
 
 # -- create_project(crawl_id=...): what keep_crawl_as_project was ----------------

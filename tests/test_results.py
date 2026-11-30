@@ -184,8 +184,8 @@ class _Arc:
     def get_crawl(self, _id):
         return self._job
 
-    def scrape(self, url, **_kw):
-        return dict(self._page, url=url)
+    def scrape_one(self, url, **_kw):
+        return {"id": "s1", "status": "done", "data": [dict(self._page, url=url)]}
 
     def __enter__(self):
         return self
