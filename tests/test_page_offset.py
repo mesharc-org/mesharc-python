@@ -2,9 +2,10 @@
 
 One page's bodies come back 12,000 characters at a time. Until 0.7.14 the
 rest was out of reach: the cut said how much was left and nothing more, and
-in a demo recording Claude had to tell the person the page was cut off. Each
-single-page tool now takes an `offset`, and the cut names the call and the
-offset that read on.
+in a demo recording Claude had to tell the person the page was cut off. The
+cut now names a free call and the offset that read on: list_pages for a
+project's page, get_job for a scraped or crawled one. scrape_urls itself takes
+no offset, since a repeated scrape can fetch, and charge, again.
 """
 import copy
 import re
@@ -91,6 +92,29 @@ def test_list_pages_reads_one_page_from_an_offset(monkeypatch):
     assert out["markdown"].endswith("call list_pages again with the same url and offset=24000 to read on]")
 
 
+def test_list_pages_reads_on_in_the_run_its_copy_came_from(monkeypatch):
+    """Without run_id the newest copy is read; reading on names its run, so a
+    run that finishes in between cannot hand over the rest of another copy."""
+    page = dict(_long(), versions=[{"runId": "r-new"}, {"runId": "r-old"}])
+    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=page))
+    out = mcp_mod.list_pages("p" * 32, url="https://x.test/long")
+    assert out["markdown"].endswith(
+        "call list_pages again with the same url, run_id='r-new' and offset=12000 to read on]")
+    asked = mcp_mod.list_pages("p" * 32, url="https://x.test/long", run_id="r-old")
+    assert "run_id='r-old'" in asked["markdown"], "a run asked for is the run read on in"
+
+
+def test_reading_a_project_page_on_through_its_own_hints_gives_back_the_whole_page(monkeypatch):
+    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
+    got, offset = "", 0
+    while offset is not None:
+        part = mcp_mod.list_pages("p" * 32, url="https://x.test/long", offset=offset)["markdown"]
+        cut = part.find("\n… [")
+        got += part if cut < 0 else part[:cut]
+        offset = _next_offset(part)
+    assert got == _long()["markdown"]
+
+
 def test_list_pages_takes_an_offset_only_with_a_url(monkeypatch):
     monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
     assert mcp_mod.list_pages("p" * 32, offset=10)["code"] == "validation"
@@ -111,17 +135,14 @@ def test_a_one_url_scrape_reads_on_through_get_job(monkeypatch):
     assert len(arc.keys) == 1, "reading on fetched nothing again"
 
 
-def test_scrape_urls_still_reads_from_an_offset_itself(monkeypatch):
-    """An offset given to scrape_urls applies to the page it reads."""
-    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
-    out = mcp_mod.scrape_urls(["https://x.test/long"], offset=24_000)
-    assert out["pages"][0]["markdown"] == _long()["markdown"][24_000:]
-
-
-def test_scrape_urls_takes_an_offset_for_one_url_only(monkeypatch):
-    monkeypatch.setattr(mcp_mod, "_client", lambda: _Arc(page=_long()))
-    out = mcp_mod.scrape_urls(["https://x.test/a", "https://x.test/b"], offset=12_000)
-    assert out["code"] == "validation"
+def test_scrape_urls_has_no_offset_of_its_own():
+    """Given one, an assistant would scrape again to read on: a new read past
+    the key's ten-minute window, and a new paid extract every time with
+    full=true. Reading on is get_job's."""
+    import inspect
+    assert "offset" not in inspect.signature(mcp_mod.scrape_urls).parameters
+    assert "offset" in inspect.signature(mcp_mod.get_job).parameters
+    assert "offset" in inspect.signature(mcp_mod.list_pages).parameters
 
 
 def test_a_full_read_reads_on_through_get_job_for_free(monkeypatch):
