@@ -6,6 +6,8 @@ All notable changes to this package are recorded here. The format follows
 
 ## Unreleased
 
+## 0.7.15 - 2026-12-09
+
 ### Added
 
 - **Telling people when work is done: `notify`.** `agent()`, `AgentRun.follow_up()`, `agent_batches.start()`, `monitors.create()` / `update()` and `projects.create()` take `notify`, a list of `{"channel", "on"}`: who hears when a run is answered, stopped or failed (a table: once every row has ended; a monitor or project: each scheduled run, by `on` -- `every`, `change`, `failure`, or `agent` for only what the agent sends itself). `arc.notify_channels()` lists the channels (the built-in bell and members' email, the workspace's Slack, Discord, Teams, Google Chat and webhook channels) and the workspace's default. Needs an API with notifications: until they are live on it, `notify_channels()` answers 404.
