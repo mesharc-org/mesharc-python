@@ -286,6 +286,19 @@ run = arc.agent(
 
 `data_connections=` names up to two of the workspace's data-provider connections (`arc.connections`, below): People Data Labs for company data, Financial Modeling Prep for financial data. The agent may then look things up on your own key — the provider bills it, MeshArc charges no credits — and each record found is one of `run.sources`, as `{url, title, provider}`, `url` being the request it came from (your key is never in it). The agent reads pages signed out and signs in, page by page, where a page needs the account, with the workspace's saved login for that page's site (`arc.logins`); `logins=` says which it may use (every one by default, `"none"`, or a list of ids), and `login_id=` is the older form of a list of one; logins are switched on per deployment. `proposals=True` lets the agent propose crawling a site or keeping a search or question on a schedule; nothing is made until a member approves it (`arc.proposals`).
 
+### Telling people when it is done
+
+```python
+ch = arc.notify_channels()          # {"channels": [...], "default": [...]}
+slack = next(c["id"] for c in ch["channels"] if c["name"] == "Team Slack")
+
+run = arc.agent("Tell me if Acme's Pro plan drops below $40", urls=["https://acme.test/pricing"],
+                notify=[{"channel": "inapp", "on": "every"},     # everyone's bell, when it is answered
+                        {"channel": slack, "on": "agent"}])      # Slack, only if the agent finds it
+```
+
+`notify=` names who hears when a run is answered, stopped at its budget or failed: a list of `{"channel", "on"}`, the channel ids from `arc.notify_channels()` -- the built-in `inapp` (every member's bell) and `email` (members, as each one's run-email setting says), and the workspace's Slack, Discord, Teams, Google Chat and webhook channels, added under Settings → Notifications. `on` is `every`, `change` (a change, or a failure), `failure`, or `agent`: a channel set to `agent` hears only what the agent sends itself when what you asked it to watch for happens. Left out on a run, no one is told. `follow_up()` and `agent_batches.start()` take it too (a table tells once every row has ended), and so do `monitors.create()`, `monitors.update()`, `projects.create()` and `projects.update(project_id, notify=[...])` -- where, left out, a new one takes the workspace's default, and `[]` tells no one.
+
 ## Monitors: a search or a question, asked again on a schedule
 
 Monitors are live on mesharc.dev, of a web search and of an agent question.
