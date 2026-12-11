@@ -2097,6 +2097,31 @@ def _agent_result(env):
     return cut_at(lo)
 
 
+def _notify_by_name(s, names, when):
+    """The notify list the API takes, from channel names as a person says them
+    ("tell me on Slack": the channel named Slack), each to hear `when`. The
+    built-in two answer to their names ("In the app", "Email to members") and
+    their ids (inapp, email). Returns (notify, None), or (None, an error naming
+    the channels there are) for a name the workspace does not have."""
+    if not names:
+        return None, None
+    listing = s.notify_channels().get("channels") or []
+    by_name = {}
+    for c in listing:
+        by_name[" ".join(str(c.get("name") or "").split()).lower()] = c["id"]
+        by_name[str(c["id"]).lower()] = c["id"]
+    out = []
+    for n in names:
+        cid = by_name.get(" ".join(str(n).split()).lower())
+        if not cid:
+            have = ", ".join(f"'{c.get('name')}'" for c in listing)
+            return None, {"error": f"no notification channel named '{n}'; this workspace has {have} "
+                                   f"(Settings, Notifications adds more)", "code": "validation"}
+        if cid not in [e["channel"] for e in out]:
+            out.append({"channel": cid, "on": when})
+    return out, None
+
+
 @tool(title="Run a research agent",
       annotations=_acts(),
       description="Hand a research question to an agent that searches the web, maps sites and reads pages on its "
@@ -2117,6 +2142,10 @@ def _agent_result(env):
                   "Timing: it returns at once with a job, as an agent works for minutes. Call "
                   "get_job(kind='agent', id=...) every 30 to 60 seconds; cancel_job stops it. Calling run_agent "
                   "again with the same inputs in the same ten-minute window returns that run, not a new one.\n"
+                  "Notify: notify=['Slack'] tells that channel (by its name in the workspace; 'In the app' is "
+                  "everyone's bell) when the run is answered -- for a run the person will not wait for. With "
+                  "notify_when='agent' the channel hears only what the agent sends itself when what was asked to "
+                  "be watched for happens, e.g. 'tell me if the price drops below 500'.\n"
                   "Needs write access; a read-only connection is refused with code 'read_only'.")
 def run_agent(prompt: Annotated[str, Field(
                   description="What the agent should find out, 1 to 10,000 characters, as a question or a "
@@ -2134,17 +2163,27 @@ def run_agent(prompt: Annotated[str, Field(
               max_credits: Annotated[int | None, Field(
                   description="The most the run may spend, 1 to 100,000 credits; omit for 500.")] = None,
               max_steps: Annotated[int | None, Field(
-                  description="The most steps the agent may take, 1 to 100; omit for 40.")] = None) -> AgentOut:
+                  description="The most steps the agent may take, 1 to 100; omit for 40.")] = None,
+              notify: Annotated[list[str] | None, Field(
+                  description="Notification channels to tell when it is answered, by name, e.g. ['Slack'] or "
+                              "['In the app']; omit to tell no one.")] = None,
+              notify_when: Annotated[Literal["every", "failure", "agent"], Field(
+                  description="'every' (default): when it is answered, stopped or failed; 'failure': only if it "
+                              "fails; 'agent': only what the agent sends itself when what was asked for "
+                              "happens.")] = "every") -> AgentOut:
     def go():
         # The window is part of the key: a retry in the same ten minutes lands
         # on the same run, and a deliberate re-run later is a new one.
-        key = _key("agent", prompt, urls, schema, allowed_domains, max_credits, max_steps,
+        key = _key("agent", prompt, urls, schema, allowed_domains, max_credits, max_steps, notify, notify_when,
                    int(time.time() // 600))
         # Held to where it starts unless told otherwise: an agent reads pages
         # it did not choose, and one of them could send it elsewhere. The app
         # does the same; [] given on purpose is no limit.
         domains = allowed_domains if allowed_domains is not None else (_start_sites(urls) or None)
         with _client() as s:
+            told, problem = _notify_by_name(s, notify, notify_when)
+            if problem:
+                return problem
             try:
                 # 500 when not named: the API's own default (2,000) is set for
                 # long research runs, and most questions an assistant hands
@@ -2152,7 +2191,7 @@ def run_agent(prompt: Annotated[str, Field(
                 run = s.agent(prompt, urls=urls, schema=schema,
                               max_credits=AGENT_DEFAULT_CREDITS if max_credits is None else max_credits,
                               max_steps=max_steps,
-                              allowed_domains=domains, idempotency_key=key)
+                              allowed_domains=domains, idempotency_key=key, notify=told)
             except MeshArcError as exc:
                 # The first request with this key is still being accepted, and
                 # this answer carries no run id: asking again shortly gets it.
@@ -2266,6 +2305,9 @@ def _monitor_run(r):
                   "an agent run up to max_credits -- and the first run starts now. max_credits_per_month skips "
                   "runs once the month has spent that much.\n"
                   "Effect: it answers with the monitor; list_monitors shows its runs. pause_monitor stops it.\n"
+                  "Notify: notify=['Slack'] tells that channel (by its name in the workspace) of its runs, as "
+                  "notify_when says; omitted, the workspace's default channels. For kind 'agent', "
+                  "notify_when='agent' tells only when the agent finds what the prompt asks to watch for.\n"
                   "Needs write access; a read-only connection is refused with code 'read_only'.")
 def create_monitor(kind: Annotated[Literal["search", "agent"], Field(
                        description="'search' keeps a web search; 'agent' keeps a research question.")],
@@ -2294,7 +2336,14 @@ def create_monitor(kind: Annotated[Literal["search", "agent"], Field(
                        description="The most its runs may spend in a calendar month, in credits; omit or 0 for "
                                    "no cap.", ge=0)] = None,
                    name: Annotated[str | None, Field(
-                       description="A display name; omit for the query or the prompt.")] = None) -> MonitorOut:
+                       description="A display name; omit for the query or the prompt.")] = None,
+                   notify: Annotated[list[str] | None, Field(
+                       description="Notification channels to tell of its runs, by name, e.g. ['Slack', 'In the "
+                                   "app']; omit for the workspace's default.")] = None,
+                   notify_when: Annotated[Literal["every", "change", "failure", "agent"], Field(
+                       description="'every' run (default), 'change' (a change, or a failure), 'failure', or for "
+                                   "kind 'agent' 'agent': only what its agent sends when what was asked for "
+                                   "happens.")] = "every") -> MonitorOut:
     def go():
         if kind == "search":
             # One message per mistake: a missing query used to be told
@@ -2320,11 +2369,17 @@ def create_monitor(kind: Annotated[Literal["search", "agent"], Field(
                                              if v is not None}}
         budget = {"perMonth": max_credits_per_month} if max_credits_per_month else None
         # A retry in the same ten minutes lands on the same monitor.
-        key = _key("monitor", kind, schedule, request, follow_rows, max_credits_per_month, name,
+        key = _key("monitor", kind, schedule, request, follow_rows, max_credits_per_month, name, notify, notify_when,
                    int(time.time() // 600))
+        if notify_when == "agent" and kind != "agent":
+            return {"error": "notify_when 'agent' is for kind 'agent': a search has no agent to send anything",
+                    "code": "validation"}
         with _client() as s:
+            told, problem = _notify_by_name(s, notify, notify_when)
+            if problem:
+                return problem
             m = s.monitors.create(kind, request, schedule, name=name, budget=budget, rows=True if follow_rows else None,
-                                  idempotency_key=key)
+                                  idempotency_key=key, notify=told)
         out = dict(m)
         out["note"] = (f"its first run has started; it runs {schedule} from then. list_monitors with monitor_id shows "
                        f"its runs and what changed; pause_monitor stops it")

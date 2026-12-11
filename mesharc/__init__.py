@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-__version__ = "0.7.14"
+__version__ = "0.7.15"
 __all__ = ["MeshArc", "MeshArcError", "MeshArcTimeoutError", "Crawl", "AgentRun"]
 TENANT_HEADER = "X-MeshArc-Tenant"
 
@@ -158,7 +158,8 @@ def _some(**fields: Any) -> Json:
 def _agent_body(prompt: str, urls: Optional[Iterable[str]], schema: Optional[Json], max_credits: Optional[int],
                 max_steps: Optional[int], allowed_domains: Optional[Iterable[str]], webhook: Union[str, Json, None],
                 connection_id: Optional[str], login_id: Optional[str], data_connections: Optional[Iterable[str]],
-                proposals: Optional[bool], timeout_s: float, logins: Union[str, Iterable[str], None] = None) -> Json:
+                proposals: Optional[bool], timeout_s: float, logins: Union[str, Iterable[str], None] = None,
+                notify: Optional[Iterable[Json]] = None) -> Json:
     """A POST /agent body (and a follow-up's) in the API's own names, naming only what was given."""
     body: Json = {"prompt": prompt}
     body.update(_some(schema=schema, maxCredits=max_credits, maxSteps=max_steps, webhook=webhook,
@@ -169,6 +170,8 @@ def _agent_body(prompt: str, urls: Optional[Iterable[str]], schema: Optional[Jso
         body["allowedDomains"] = list(allowed_domains)
     if data_connections is not None:
         body["dataConnections"] = list(data_connections)
+    if notify is not None:
+        body["notify"] = list(notify)
     if timeout_s > 0:
         body["timeout"] = min(timeout_s, 120)
     return body
@@ -327,12 +330,18 @@ class _Projects:
         return self._h("GET", "/projects")
 
     def create(self, seed: str, name: Optional[str] = None, schedule: str = "manual", retention: str = "90d",
-               config: Optional[Json] = None) -> Json:
+               config: Optional[Json] = None, notify: Optional[Iterable[Json]] = None) -> Json:
+        """A crawl project. ``notify`` (``[{"channel", "on"}]``, as
+        ``monitors.create`` takes it) names who hears its scheduled runs;
+        left out, the workspace's default. ``update(project_id, notify=[...])``
+        changes it."""
         body: Json = {"seed": seed, "schedule": schedule, "retention": retention}
         if name:
             body["name"] = name
         if config:
             body["config"] = config
+        if notify is not None:
+            body["notify"] = list(notify)
         return self._h("POST", "/projects", json=body)
 
     def get(self, project_id: str) -> Json:
@@ -396,7 +405,8 @@ class _Monitors:
                webhook: Union[str, Json, None] = None, baseline_id: Optional[str] = None,
                idempotency_key: Optional[str] = None, budget: Optional[Json] = None, alerts: Optional[Json] = None,
                add_to_project: Optional[str] = None, rows: Union[bool, Json, None] = None,
-               destination: Optional[str] = None, sentiment: Union[Literal[False], Json, None] = None) -> Json:
+               destination: Optional[str] = None, sentiment: Union[Literal[False], Json, None] = None,
+               notify: Optional[Iterable[Json]] = None) -> Json:
         """Keep a search or an agent request and run it on a schedule.
 
         ``kind`` is ``search`` or ``agent``; ``request`` is the body of a
@@ -434,11 +444,19 @@ class _Monitors:
         each run's new results scored positive, neutral or negative by that
         LLM connection, on your key at 1 credit per 1,000 tokens.
 
+        ``notify`` -- ``[{"channel", "on"}]``, channel ids from
+        ``notify_channels()`` -- names who hears each run: ``every`` run,
+        ``change`` (a change, or a failure), ``failure``, or (an agent
+        monitor's) ``agent``, only what its agent sends itself. Left out,
+        the workspace's default; it replaces ``alerts``.
+
         Spends credits and needs a key that can write. Returns the monitor.
         """
         body: Json = {"kind": kind, "request": request, "schedule": schedule}
         body.update(_some(name=name, webhook=webhook, baselineId=baseline_id, budget=budget, alerts=alerts,
                           addToProject=add_to_project, rows=rows, destination=destination, sentiment=sentiment))
+        if notify is not None:
+            body["notify"] = list(notify)
         return self._h("POST", "/monitors", json=body, idempotency_key=idempotency_key)
 
     def list(self, kind: Optional[str] = None) -> List[Json]:
@@ -454,7 +472,8 @@ class _Monitors:
                status: Optional[str] = None, webhook: Union[str, Json, None] = None,
                budget: Optional[Json] = None, alerts: Optional[Json] = None, add_to_project: Optional[str] = None,
                rows: Union[bool, Json, None] = None, destination: Optional[str] = None,
-               sentiment: Union[Literal[False], Json, None] = None) -> Json:
+               sentiment: Union[Literal[False], Json, None] = None,
+               notify: Optional[Iterable[Json]] = None) -> Json:
         """Change a monitor's ``name``, ``schedule``, ``status`` (``active`` or
         ``paused``), ``webhook`` or any setting ``create`` takes. Only the
         ones that are not None are sent; ``webhook=""`` removes the webhook,
@@ -465,6 +484,9 @@ class _Monitors:
         can write."""
         body = _some(name=name, schedule=schedule, status=status, webhook=webhook, budget=budget, alerts=alerts,
                      addToProject=add_to_project, rows=rows, destination=destination, sentiment=sentiment)
+        if notify is not None:
+            # Replaced whole; [] tells no one.
+            body["notify"] = list(notify)
         return self._h("PATCH", f"/monitors/{monitor_id}", json=body)
 
     def pause(self, monitor_id: str) -> Json:
@@ -595,7 +617,8 @@ class _AgentBatches:
               allowed_domains: Optional[Iterable[str]] = None, concurrency: Optional[int] = None,
               name: Optional[str] = None, connection_id: Optional[str] = None, login_id: Optional[str] = None,
               data_connections: Optional[Iterable[str]] = None, webhook: Union[str, Json, None] = None,
-              idempotency_key: Optional[str] = None, logins: Union[str, Iterable[str], None] = None) -> Json:
+              idempotency_key: Optional[str] = None, logins: Union[str, Iterable[str], None] = None,
+              notify: Optional[Iterable[Json]] = None) -> Json:
         """Start one agent run a row of the table.
 
         The table is ``csv`` (its first line names the columns) or ``rows``,
@@ -606,7 +629,8 @@ class _AgentBatches:
         lifts the limit. ``concurrency`` rows run at once (3 by default).
         ``logins``, ``login_id`` and ``data_connections`` are as ``agent()``
         takes them, for every row. ``webhook`` is told ``agent.batch.finished`` once; its
-        secret comes back once, as ``webhookSecret``.
+        secret comes back once, as ``webhookSecret``. ``notify`` (as ``agent()``
+        takes it) names who hears once every row has ended; a row tells no one.
 
         Spends credits and needs a key that can write. Returns the batch,
         with ``counts`` by row status; ``wait()`` waits for it.
@@ -615,6 +639,8 @@ class _AgentBatches:
                           concurrency, name, connection_id, login_id, data_connections, logins)
         if webhook is not None:
             body["webhook"] = webhook
+        if notify is not None:
+            body["notify"] = list(notify)
         return self._h("POST", "/agent/batch", json=body, idempotency_key=idempotency_key)
 
     def get(self, batch_id: str, offset: int = 0, limit: int = 50, status: Optional[str] = None) -> Json:
@@ -1117,7 +1143,8 @@ class AgentRun:
                   connection_id: Optional[str] = None, login_id: Optional[str] = None,
                   data_connections: Optional[Iterable[str]] = None, proposals: Optional[bool] = None,
                   timeout_s: float = 0, idempotency_key: Optional[str] = None,
-                  logins: Union[str, Iterable[str], None] = None) -> AgentRun:
+                  logins: Union[str, Iterable[str], None] = None,
+                  notify: Optional[Iterable[Json]] = None) -> AgentRun:
         """Ask a follow-up in this run's conversation; returns its ``AgentRun``.
 
         It answers after everything asked and found in the conversation
@@ -1126,10 +1153,10 @@ class AgentRun:
         own work. This run must be the conversation's latest message, and
         finished: ``MeshArcError`` 409 (``conflict``) otherwise -- the error
         names the latest -- or past 30 messages; 410 (``expired``) past its
-        keep date.
+        keep date. ``notify`` is its own, as ``agent()`` takes it.
         """
         body = _agent_body(prompt, urls, schema, max_credits, max_steps, allowed_domains, webhook, connection_id,
-                           login_id, data_connections, proposals, timeout_s, logins)
+                           login_id, data_connections, proposals, timeout_s, logins, notify)
         return AgentRun(self._h, self._h("POST", f"/agent/{self.id}/follow-up", json=body,
                                          idempotency_key=idempotency_key))
 
@@ -1495,7 +1522,8 @@ class MeshArc:
               connection_id: Optional[str] = None, timeout_s: float = 0,
               idempotency_key: Optional[str] = None, login_id: Optional[str] = None,
               data_connections: Optional[Iterable[str]] = None, proposals: Optional[bool] = None,
-              logins: Union[str, Iterable[str], None] = None) -> AgentRun:
+              logins: Union[str, Iterable[str], None] = None,
+              notify: Optional[Iterable[Json]] = None) -> AgentRun:
         """Hand a question to the agent: it searches, reads pages and answers.
 
         Needs an API key that can write, and spends credits: pages as they
@@ -1530,6 +1558,13 @@ class MeshArc:
         on your own key, at no MeshArc credits, each record a source.
         ``proposals=True`` lets it propose things to watch, which wait in
         ``arc.proposals`` for a member to approve.
+        ``notify`` names who hears when it is answered (or stopped at its
+        budget, or failed): a list of ``{"channel": id, "on": when}``, the
+        channel ids from ``notify_channels()`` (or the built-in ``inapp`` and
+        ``email``), ``on`` one of ``every``, ``change``, ``failure`` or
+        ``agent`` -- a channel set to ``agent`` hears only what the agent
+        sends itself when what you asked it to watch for happens. Left out,
+        no one is told.
 
         Returns an ``AgentRun`` at once, queued or running, unless
         ``timeout_s`` asks the API to hold the request for the answer (120
@@ -1537,8 +1572,18 @@ class MeshArc:
         asks the next question in the same conversation.
         """
         body = _agent_body(prompt, urls, schema, max_credits, max_steps, allowed_domains, webhook, connection_id,
-                           login_id, data_connections, proposals, timeout_s, logins)
+                           login_id, data_connections, proposals, timeout_s, logins, notify)
         return AgentRun(self._h, self._h("POST", "/agent", json=body, idempotency_key=idempotency_key))
+
+    def notify_channels(self) -> Json:
+        """Where notifications can go: ``{"channels", "default", ...}``. The
+        channels are the built-in ``inapp`` (every member's bell) and
+        ``email`` (members, as each one's run-email setting says), the
+        workspace's saved ones (Slack, Discord, Teams, Google Chat, webhooks)
+        and your own; each ``{"id", "kind", "name", "personal", ...}``.
+        ``default`` is what a new project, monitor or table run notifies.
+        Use the ids in a ``notify`` list: ``[{"channel": id, "on": "every"}]``."""
+        return self._h("GET", "/notify/channels")
 
     def conversations(self, q: Optional[str] = None, limit: int = 25) -> Iterator[Json]:
         """The workspace's agent conversations, the latest message first, each
