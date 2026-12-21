@@ -645,11 +645,15 @@ def tool(**how):
 # instructions, calls them and fails (MCP re-test 7, 12 Nov 2026).
 AGENT_TOOLS = ("run_agent", "continue_agent")
 
+# The tools only an admin key can use. OAuth grants read and write, never
+# admin, so on the hosted server each call to one could only be refused.
+ADMIN_TOOLS = ("delete_project",)
 
-def _build(agents=True, **kw):
+
+def _build(agents=True, hosted=False, **kw):
     """A server with this package's tools on it, and whatever `kw` says;
     without the agent tools (and the line of the instructions naming them)
-    when `agents` is false.
+    when `agents` is false, and without the admin tools when `hosted`.
 
     Auth belongs in `kw`: `token_verifier` and `auth` are constructor
     arguments, and passing them here is what keeps this file off the SDK's
@@ -659,8 +663,9 @@ def _build(agents=True, **kw):
     # testing, 10 Nov 2026), and a client cannot tell 0.6.0 from a dev build.
     said = INSTRUCTIONS if agents else INSTRUCTIONS.replace(AGENT_LINE, "")
     srv = MCPServer(NAME, instructions=said, version=__version__, **kw)
+    left_out = (() if agents else AGENT_TOOLS) + (ADMIN_TOOLS if hosted else ())
     for fn, how in _TOOLS:
-        if agents or fn.__name__ not in AGENT_TOOLS:
+        if fn.__name__ not in left_out:
             srv.add_tool(fn, **how)
     return srv
 
@@ -2751,9 +2756,9 @@ def update_project(project_id: ProjectId,
     return _counts(_safe(go))
 
 
-# Said when the key behind a call is not an admin's. A connected app never is:
-# OAuth grants read and write, never admin, so this is the answer every hosted
-# caller gets -- and it has to say where the delete can be done instead.
+# Said when the key behind a call is not an admin's: it has to say where the
+# delete can be done instead. The hosted server does not offer the tool
+# (ADMIN_TOOLS), so this answers a local server run with a lesser key.
 ADMIN_ONLY = ("deleting a project needs an admin API key. A connected app never holds one: archive_project stops "
               "it and frees its place in the plan now, and deletes it after 30 days; or delete it in the MeshArc "
               "app, or run this server locally with an admin key.")
@@ -2769,8 +2774,8 @@ ADMIN_ONLY = ("deleting a project needs an admin API key. A connected app never 
                   "get_project shows it, or nothing is deleted.\n"
                   "Effect: its runs, pages, change records and webhook history are removed for good, and a run in "
                   "progress stops. Credits already spent stay spent. A second call answers 404.\n"
-                  "Needs an admin API key. A connected app (OAuth) never has one: it is refused with code "
-                  "admin_only and told where to delete instead.")
+                  "Needs an admin API key: any other is refused with code admin_only and told where to delete "
+                  "instead.")
 def delete_project(project_id: ProjectId,
                    confirm_name: Annotated[str, Field(
                        description="The project's name, exactly as get_project shows it.")]) -> DeleteOut:
@@ -2795,9 +2800,8 @@ def delete_project(project_id: ProjectId,
       annotations=_acts(destructive=True, idempotent=True, open_world=False),
       description="Archive a project: it stops running, no longer counts toward the plan's projects, and is deleted "
                   "for good after 30 days unless someone restores it in the MeshArc app.\n"
-                  "Use it when the person wants a project gone and delete_project is refused with admin_only -- a "
-                  "connected app never has admin -- or to free a slot after create_project is refused with "
-                  "plan_limit. Nothing is lost on the day it is archived.\n"
+                  "Use it when the person wants a project gone, or to free a slot after create_project is refused "
+                  "with plan_limit. Nothing is lost on the day it is archived.\n"
                   "Inputs: project_id from list_projects. confirm_name must repeat the project's name exactly as "
                   "get_project shows it, or nothing is archived.\n"
                   "Effect: it answers with the project, archived true and purgeAt the day it goes. Archiving twice "
@@ -3354,7 +3358,7 @@ def _transport_security(public_url):
 
 
 def authorize(issuer, public, secret, agents=True):
-    """The hosted server: the same seventeen tools, with OAuth attached.
+    """The hosted server: the same tools but ADMIN_TOOLS, with OAuth attached.
 
     A server of its own rather than the stdio one with auth bolted on after
     the fact. `token_verifier` and `auth` are constructor arguments, and
@@ -3377,6 +3381,7 @@ def authorize(issuer, public, secret, agents=True):
     verifier = _IntrospectionVerifier(issuer, public, secret)
     server = _build(
         agents=agents,
+        hosted=True,
         token_verifier=verifier,
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(issuer),
