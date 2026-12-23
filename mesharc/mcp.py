@@ -1384,8 +1384,8 @@ def _scopes():
     return list(getattr(at, "scopes", None) or []) if at else []
 
 
-# Thirteen of the twenty-one tools need write, including every one that fetches a
-# page: fetching spends the workspace's credits, so it is not a read however
+# Every tool not marked read-only needs write, including every one that fetches
+# a page: fetching spends the workspace's credits, so it is not a read however
 # it reads to an assistant asking for one URL. The API answers "this needs the
 # member role", which is true and tells an assistant nothing it can act on --
 # it does not know what a role is, that it has one, or that the person who
