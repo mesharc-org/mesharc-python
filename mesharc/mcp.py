@@ -38,11 +38,13 @@ import os
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import count, islice
 from typing import Annotated, Any, Literal
 
 try:
+    from anyio import to_thread
     from mcp.server.mcpserver import Image, MCPServer
     from mcp.types import CallToolResult, TextContent, ToolAnnotations
     from pydantic import ConfigDict, Field, with_config
@@ -785,6 +787,67 @@ def _budget():
         return max(1.0, float(os.environ.get("MESHARC_MCP_WAIT") or WAIT_DEFAULT_S))
     except ValueError:
         return WAIT_DEFAULT_S
+
+
+# How many tool calls the hosted server runs at once, for every workspace
+# together. Each may hold a thread for as long as _budget allows, and the pool
+# the SDK runs a tool on has 40: forty slow calls made everybody else wait.
+CALLS_DEFAULT = 200
+# How many of those one workspace may hold, so none of them can take the pool.
+CALLS_EACH_DEFAULT = 10
+# The calls each workspace has running now. Read and written on the event loop
+# only, so it needs no lock.
+_CALLS: "dict[str, int]" = {}
+
+
+def _most(name, default):
+    """A limit from the environment; a bad value must not mean no calls at all."""
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
+def _workspace():
+    """Who a hosted call counts against: the workspace the API named when it
+    verified the token, or the token itself if it named none."""
+    from mcp.server.auth.middleware.auth_context import get_access_token
+    at = get_access_token()
+    org = (getattr(at, "claims", None) or {}).get("org")
+    return str(org or _token_hash(getattr(at, "token", None)))
+
+
+@asynccontextmanager
+async def _hosted_pool(_server):
+    """The hosted server's lifespan. The pool belongs to the event loop, so its
+    size can only be set from inside the one the server runs on."""
+    to_thread.current_default_thread_limiter().total_tokens = _most("MESHARC_MCP_CALLS", CALLS_DEFAULT)
+    yield {}
+
+
+async def _workspace_share(ctx, call_next):
+    """Refuse a workspace's call past its share, before it takes a thread.
+
+    A call that was cancelled, or whose client hung up, keeps its place until
+    its thread is done: nothing can stop a thread that is waiting on the API,
+    and a place given back sooner would let one caller take the whole pool by
+    hanging up and calling again.
+    """
+    if ctx.method != "tools/call":
+        return await call_next(ctx)
+    who, most = _workspace(), _most("MESHARC_MCP_CALLS_PER_WORKSPACE", CALLS_EACH_DEFAULT)
+    if _CALLS.get(who, 0) >= most:
+        out = {"error": f"You already have {most} MeshArc calls running. Wait for one to finish, then try again.",
+               "status": 429, "code": "too_many_calls", "request_id": None}
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(out))],
+                              structuredContent=out, isError=True)
+    _CALLS[who] = _CALLS.get(who, 0) + 1
+    try:
+        return await call_next(ctx)
+    finally:
+        _CALLS[who] -= 1
+        if not _CALLS[who]:
+            del _CALLS[who]
 
 
 def _trim_page(p, offset=0, more=None):
@@ -3386,6 +3449,8 @@ def authorize(issuer, public, secret, agents=True):
             # for another resource would be accepted here.
             validate_token_resource=True,
         ),
+        lifespan=_hosted_pool,
+        middleware=[_workspace_share],
     )
     return verifier
 
