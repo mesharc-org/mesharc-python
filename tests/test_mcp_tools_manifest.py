@@ -40,3 +40,12 @@ def test_the_flags_match_the_tools_own_annotations():
         a = t.annotations
         assert m[t.name]["readOnly"] is bool(a and a.read_only_hint), t.name
         assert m[t.name]["destructive"] is bool(a and a.destructive_hint), t.name
+
+
+def test_the_manifest_says_which_tools_the_hosted_server_offers():
+    """The Claude Code plugin connects only to mcp.mesharc.dev: a list made
+    for it from this file must be able to leave out what is not there."""
+    offered = [t.name for t in mcp_mod._build(hosted=True)._tool_manager.list_tools()]
+    tools = _manifest()["tools"]
+    assert [t["name"] for t in tools if t["hosted"]] == offered
+    assert {t["name"] for t in tools if not t["hosted"]} == set(mcp_mod.ADMIN_TOOLS)

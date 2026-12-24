@@ -7,6 +7,8 @@ definitions marked the whole server down for it. These keep it from
 drifting back.
 """
 import asyncio
+import pathlib
+import re
 
 import pytest
 
@@ -38,6 +40,17 @@ def test_every_tool_is_listed():
     # tools twenty-one.
     assert set(_tools()) == EXPECTED
     assert READ_ONLY < EXPECTED
+
+
+def test_the_readme_names_every_tool_and_every_one_a_read_only_connection_is_refused():
+    """Both lists are written by hand, and screenshot_url and archive_project
+    were added to the server without either."""
+    readme = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    offered = re.search(r"^Tools: (.*?) \(", readme, re.M)
+    refused = re.search(r"that fetch or write -- (.*?) -- answer", readme)
+    assert offered and refused, "the README's lists of tools were reworded: update this test"
+    assert set(re.findall(r"`(\w+)`", offered.group(1))) == EXPECTED
+    assert set(re.findall(r"`(\w+)`", refused.group(1))) == EXPECTED - READ_ONLY - set(mcp_mod.ADMIN_TOOLS)
 
 
 def test_every_parameter_is_described():
