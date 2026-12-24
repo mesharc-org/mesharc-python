@@ -5,9 +5,10 @@ All notable changes to this package are recorded here. The format follows
 [SemVer](https://semver.org).
 
 ## Unreleased
+
 ### Fixed
 
-- **Hosted, one workspace's slow calls no longer hold up everybody else's.** The hosted server ran 40 tool calls at once for all workspaces together, and a call may take 35 seconds: past 40, the next waited for one to finish, whoever it came from. It now runs 200 (`MESHARC_MCP_CALLS`), and one workspace may hold 10 of them (`MESHARC_MCP_CALLS_PER_WORKSPACE`). A call past that is answered at once with `{"code": "too_many_calls", "status": 429}`, which says to wait for one to finish; it does not reach the API and costs nothing. Signing in and listing the tools never count. Run locally, nothing changes.
+- **Hosted, one workspace's slow calls no longer hold up everybody else's.** The hosted server ran 40 tool calls at once for all workspaces together, and a call may take 35 seconds: past 40, the next waited for one to finish, whoever it came from. It now runs 100 (`MESHARC_MCP_CALLS`), and one workspace may hold 10 of them (`MESHARC_MCP_CALLS_PER_WORKSPACE`). A call past that is answered at once with `{"code": "too_many_calls", "status": 429}`, which says to wait for one to finish; it does not reach the API and costs nothing. Signing in and listing the tools never count. Run locally, nothing changes.
 
 ## 0.7.15 - 2026-12-09
 

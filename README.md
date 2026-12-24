@@ -564,11 +564,11 @@ The server holds no key. Each request carries the caller's OAuth token, verified
 
 Behind a reverse proxy, note that binding `127.0.0.1` makes the MCP SDK enable DNS-rebinding protection with a localhost-only `Host` allow-list. The server therefore passes its own, built from `MESHARC_MCP_PUBLIC_URL` — without which every proxied request would be refused. Add browser-based clients to the `Origin` allow-list with `MESHARC_MCP_ALLOWED_ORIGINS` (comma-separated).
 
-The server runs up to 200 tool calls at once (`MESHARC_MCP_CALLS`), each on a thread of its own, and up to 10 of them for one workspace (`MESHARC_MCP_CALLS_PER_WORKSPACE`). A workspace's next call is answered at once with `{"code": "too_many_calls"}`, until one of its ten has finished.
+The server runs up to 100 tool calls at once (`MESHARC_MCP_CALLS`), each on a thread of its own, and up to 10 of them for one workspace (`MESHARC_MCP_CALLS_PER_WORKSPACE`). A workspace's next call is answered at once with `{"code": "too_many_calls"}`, until one of its ten has finished.
 
 ## Privacy and security
 
-The client talks to one host — the API base URL, `https://api.mesharc.dev` unless `MESHARC_API_URL` or `base_url=` says otherwise — and to nothing else. The key travels only as a bearer header, only over HTTPS. Nothing is written to disk and no telemetry is sent. The client reads only `MESHARC_API_KEY` and `MESHARC_API_URL`; the MCP server in HTTP mode reads `MESHARC_MCP_PUBLIC_URL`, `MESHARC_OAUTH_ISSUER`, `MESHARC_INTROSPECT_SECRET`, `MESHARC_MCP_WAIT` and `MESHARC_MCP_ALLOWED_ORIGINS`, and no key of its own.
+The client talks to one host — the API base URL, `https://api.mesharc.dev` unless `MESHARC_API_URL` or `base_url=` says otherwise — and to nothing else. The key travels only as a bearer header, only over HTTPS. Nothing is written to disk and no telemetry is sent. The client reads only `MESHARC_API_KEY` and `MESHARC_API_URL`; the MCP server in HTTP mode reads `MESHARC_MCP_PUBLIC_URL`, `MESHARC_OAUTH_ISSUER`, `MESHARC_INTROSPECT_SECRET`, `MESHARC_MCP_WAIT`, `MESHARC_MCP_ALLOWED_ORIGINS`, `MESHARC_MCP_CALLS` and `MESHARC_MCP_CALLS_PER_WORKSPACE`, and no key of its own.
 
 What MeshArc keeps about you and about the pages you crawl, and for how long, is in the [privacy policy](https://mesharc.dev/legal/privacy). How the service is secured is on the [security page](https://mesharc.dev/legal/security). To report a vulnerability in this client or in the service, write to security@mesharc.dev rather than opening a public issue — see [SECURITY.md](https://github.com/mesharc-org/mesharc-python/blob/main/SECURITY.md).
 

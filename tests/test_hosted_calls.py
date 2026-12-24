@@ -153,17 +153,18 @@ def hosted(monkeypatch):
     return run
 
 
-def test_two_hundred_calls_run_together(hosted):
+def test_a_hundred_calls_run_together(hosted):
     async def test(api, connect):
-        callers = [await connect(f"org{i}.a") for i in range(20)]
+        callers = [await connect(f"org{i}.a") for i in range(10)]
         async with anyio.create_task_group() as tg:
             for c in callers:
                 for _ in range(10):
                     tg.start_soon(c.call)
-            await _until(lambda: api.now >= 200)
+            # A hundred calls take a slow machine a while to start.
+            await _until(lambda: api.now >= 100, 15.0)
             together = api.now
             api.gate.set()
-        assert together == 200
+        assert together == 100
 
     hosted(test)
 
@@ -310,7 +311,7 @@ def test_a_call_cancelled_before_it_had_a_thread_gives_its_place_back(hosted, mo
     hosted(test)
 
 
-@pytest.mark.parametrize("said, means", [(None, 200), ("", 200), ("many", 200), ("0", 1), ("-5", 1), ("7", 7)])
+@pytest.mark.parametrize("said, means", [(None, 100), ("", 100), ("many", 100), ("0", 1), ("-5", 1), ("7", 7)])
 def test_a_bad_setting_is_never_no_calls_at_all(monkeypatch, said, means):
     if said is None:
         monkeypatch.delenv("MESHARC_MCP_CALLS", raising=False)

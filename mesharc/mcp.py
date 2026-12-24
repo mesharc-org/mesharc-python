@@ -792,7 +792,9 @@ def _budget():
 # How many tool calls the hosted server runs at once, for every workspace
 # together. Each may hold a thread for as long as _budget allows, and the pool
 # the SDK runs a tool on has 40: forty slow calls made everybody else wait.
-CALLS_DEFAULT = 200
+# Each holds one of the API's threads too, and it has 200 (API_THREADS) for the
+# web app and every API customer as well: these may take half of them.
+CALLS_DEFAULT = 100
 # How many of those one workspace may hold, so none of them can take the pool.
 CALLS_EACH_DEFAULT = 10
 # The calls each workspace has running now. Read and written on the event loop
