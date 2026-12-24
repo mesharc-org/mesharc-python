@@ -8,7 +8,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
-- **The hosted server no longer lists `delete_project`.** It needs an admin API key, which a connected app never holds, so every hosted call to it was refused. `archive_project` is the way to remove a project there: it stops it at once and deletes it after 30 days. Run locally, `delete_project` is offered and works as before. A release's `mcp-tools.json` marks each tool `hosted` true or false.
+- **The hosted server no longer lists `delete_project`.** It needs an admin API key, so every call to it from a signed-in (OAuth) connection was refused; and an admin API key can no longer delete a project there either. `archive_project` is the way to remove a project on the hosted server: it stops it at once and deletes it after 30 days. Run locally, `delete_project` is offered and works as before. A release's `mcp-tools.json` marks each tool `hosted` true or false.
 
 ## 0.7.15 - 2026-12-09
 
