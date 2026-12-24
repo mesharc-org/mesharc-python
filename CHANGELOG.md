@@ -6,6 +6,14 @@ All notable changes to this package are recorded here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- **The hosted server no longer lists `delete_project`.** It needs an admin API key, so every call to it from a signed-in (OAuth) connection was refused; and an admin API key can no longer delete a project there either. `archive_project` is the way to remove a project on the hosted server: it stops it at once and deletes it after 30 days. Run locally, `delete_project` is offered and works as before. A release's `mcp-tools.json` marks each tool `hosted` true or false.
+
+### Fixed
+
+- **Hosted, one workspace's slow calls no longer hold up everybody else's.** The hosted server ran 40 tool calls at once for all workspaces together, and a call may take 35 seconds: past 40, the next waited for one to finish, whoever it came from. It now runs 100 (`MESHARC_MCP_CALLS`), and one workspace may hold 10 of them (`MESHARC_MCP_CALLS_PER_WORKSPACE`). A call past that is answered at once with `{"code": "too_many_calls", "status": 429}`, which says to wait for one to finish; it does not reach the API and costs nothing. Signing in and listing the tools never count. Run locally, nothing changes.
+
 ## 0.7.15 - 2026-12-09
 
 ### Added

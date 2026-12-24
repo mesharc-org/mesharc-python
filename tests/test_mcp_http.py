@@ -439,7 +439,8 @@ def test_the_server_answers_a_real_call_as_the_caller_who_sent_it(served):
     r, listed = _rpc(served, "tools/list", session=sid)
     assert r.status_code == 200, r.text
     names = [t["name"] for t in listed["result"]["tools"]]
-    assert len(names) == len(EXPECTED) and set(names) == EXPECTED, names
+    offered = EXPECTED - set(mcp_mod.ADMIN_TOOLS)
+    assert len(names) == len(offered) and set(names) == offered, names
     assert "get_job" in names
 
     r, out = _rpc(served, "tools/call", {"name": "list_projects", "arguments": {}}, session=sid)
@@ -463,12 +464,31 @@ def test_auth_is_attached_through_the_constructor(served):
     assert str(mcp_mod.server.settings.auth.resource_server_url).rstrip("/") == RESOURCE.rstrip("/")
     assert mcp_mod.server.settings.auth.validate_token_resource is True
 
-    # Both servers carry the same tools, declared once.
+    # Both servers' tools are declared once; hosted leaves out ADMIN_TOOLS.
     assert len(mcp_mod._TOOLS) == len(EXPECTED)
     names = {fn.__name__ for fn, _how in mcp_mod._TOOLS}
     assert names == EXPECTED
     assert "get_job" in names
     assert all(how.get("description") for _fn, how in mcp_mod._TOOLS),         "a tool with no description is a verb an assistant cannot choose"
+
+
+def test_the_hosted_server_does_not_offer_a_tool_it_can_only_refuse():
+    """delete_project needs an admin key and OAuth never grants admin, so
+    hosted it could only answer admin_only. Checked through authorize(), which
+    is what builds the server that is served; run locally, it stays."""
+    import anyio
+
+    before = mcp_mod.server
+    try:
+        mcp_mod.authorize("http://api.example.test", RESOURCE, "secret")
+        hosted = {t.name: t for t in anyio.run(mcp_mod.server.list_tools)}
+    finally:
+        mcp_mod.server = before
+    assert set(hosted) == EXPECTED - {"delete_project"}
+    # Nor does another tool, or the instructions, send an assistant to it.
+    assert not [n for n, t in hosted.items() if "delete_project" in (t.description or "")]
+    assert "delete_project" not in (mcp_mod.INSTRUCTIONS or "")
+    assert {t.name for t in anyio.run(mcp_mod._build().list_tools)} == EXPECTED
 
 
 def test_a_server_whose_api_runs_no_agents_does_not_offer_the_agent_tools():

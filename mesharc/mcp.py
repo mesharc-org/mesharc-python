@@ -38,11 +38,13 @@ import os
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import count, islice
 from typing import Annotated, Any, Literal
 
 try:
+    from anyio import to_thread
     from mcp.server.mcpserver import Image, MCPServer
     from mcp.types import CallToolResult, TextContent, ToolAnnotations
     from pydantic import ConfigDict, Field, with_config
@@ -645,11 +647,15 @@ def tool(**how):
 # instructions, calls them and fails (MCP re-test 7, 12 Nov 2026).
 AGENT_TOOLS = ("run_agent", "continue_agent")
 
+# The tools only an admin key can use. OAuth grants read and write, never
+# admin, so on the hosted server each call to one could only be refused.
+ADMIN_TOOLS = ("delete_project",)
 
-def _build(agents=True, **kw):
+
+def _build(agents=True, hosted=False, **kw):
     """A server with this package's tools on it, and whatever `kw` says;
     without the agent tools (and the line of the instructions naming them)
-    when `agents` is false.
+    when `agents` is false, and without the admin tools when `hosted`.
 
     Auth belongs in `kw`: `token_verifier` and `auth` are constructor
     arguments, and passing them here is what keeps this file off the SDK's
@@ -659,8 +665,9 @@ def _build(agents=True, **kw):
     # testing, 10 Nov 2026), and a client cannot tell 0.6.0 from a dev build.
     said = INSTRUCTIONS if agents else INSTRUCTIONS.replace(AGENT_LINE, "")
     srv = MCPServer(NAME, instructions=said, version=__version__, **kw)
+    left_out = (() if agents else AGENT_TOOLS) + (ADMIN_TOOLS if hosted else ())
     for fn, how in _TOOLS:
-        if agents or fn.__name__ not in AGENT_TOOLS:
+        if fn.__name__ not in left_out:
             srv.add_tool(fn, **how)
     return srv
 
@@ -785,6 +792,69 @@ def _budget():
         return max(1.0, float(os.environ.get("MESHARC_MCP_WAIT") or WAIT_DEFAULT_S))
     except ValueError:
         return WAIT_DEFAULT_S
+
+
+# How many tool calls the hosted server runs at once, for every workspace
+# together. Each may hold a thread for as long as _budget allows, and the pool
+# the SDK runs a tool on has 40: forty slow calls made everybody else wait.
+# Each holds one of the API's threads too, and it has 200 (API_THREADS) for the
+# web app and every API customer as well: these may take half of them.
+CALLS_DEFAULT = 100
+# How many of those one workspace may hold, so none of them can take the pool.
+CALLS_EACH_DEFAULT = 10
+# The calls each workspace has running now. Read and written on the event loop
+# only, so it needs no lock.
+_CALLS: "dict[str, int]" = {}
+
+
+def _most(name, default):
+    """A limit from the environment; a bad value must not mean no calls at all."""
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
+def _workspace():
+    """Who a hosted call counts against: the workspace the API named when it
+    verified the token, or the token itself if it named none."""
+    from mcp.server.auth.middleware.auth_context import get_access_token
+    at = get_access_token()
+    org = (getattr(at, "claims", None) or {}).get("org")
+    return str(org or _token_hash(getattr(at, "token", None)))
+
+
+@asynccontextmanager
+async def _hosted_pool(_server):
+    """The hosted server's lifespan. The pool belongs to the event loop, so its
+    size can only be set from inside the one the server runs on."""
+    to_thread.current_default_thread_limiter().total_tokens = _most("MESHARC_MCP_CALLS", CALLS_DEFAULT)
+    yield {}
+
+
+async def _workspace_share(ctx, call_next):
+    """Refuse a workspace's call past its share, before it takes a thread.
+
+    A call that was cancelled, or whose client hung up, keeps its place until
+    its thread is done: nothing can stop a thread that is waiting on the API,
+    and a place given back sooner would let one caller take the whole pool by
+    hanging up and calling again.
+    """
+    if ctx.method != "tools/call":
+        return await call_next(ctx)
+    who, most = _workspace(), _most("MESHARC_MCP_CALLS_PER_WORKSPACE", CALLS_EACH_DEFAULT)
+    if _CALLS.get(who, 0) >= most:
+        out = {"error": f"You already have {most} MeshArc calls running. Wait for one to finish, then try again.",
+               "status": 429, "code": "too_many_calls", "request_id": None}
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(out))],
+                              structuredContent=out, isError=True)
+    _CALLS[who] = _CALLS.get(who, 0) + 1
+    try:
+        return await call_next(ctx)
+    finally:
+        _CALLS[who] -= 1
+        if not _CALLS[who]:
+            del _CALLS[who]
 
 
 def _trim_page(p, offset=0, more=None):
@@ -1379,8 +1449,8 @@ def _scopes():
     return list(getattr(at, "scopes", None) or []) if at else []
 
 
-# Thirteen of the twenty-one tools need write, including every one that fetches a
-# page: fetching spends the workspace's credits, so it is not a read however
+# Every tool not marked read-only needs write, including every one that fetches
+# a page: fetching spends the workspace's credits, so it is not a read however
 # it reads to an assistant asking for one URL. The API answers "this needs the
 # member role", which is true and tells an assistant nothing it can act on --
 # it does not know what a role is, that it has one, or that the person who
@@ -2751,9 +2821,9 @@ def update_project(project_id: ProjectId,
     return _counts(_safe(go))
 
 
-# Said when the key behind a call is not an admin's. A connected app never is:
-# OAuth grants read and write, never admin, so this is the answer every hosted
-# caller gets -- and it has to say where the delete can be done instead.
+# Said when the key behind a call is not an admin's: it has to say where the
+# delete can be done instead. The hosted server does not offer the tool
+# (ADMIN_TOOLS), so this answers a local server run with a lesser key.
 ADMIN_ONLY = ("deleting a project needs an admin API key. A connected app never holds one: archive_project stops "
               "it and frees its place in the plan now, and deletes it after 30 days; or delete it in the MeshArc "
               "app, or run this server locally with an admin key.")
@@ -2769,8 +2839,8 @@ ADMIN_ONLY = ("deleting a project needs an admin API key. A connected app never 
                   "get_project shows it, or nothing is deleted.\n"
                   "Effect: its runs, pages, change records and webhook history are removed for good, and a run in "
                   "progress stops. Credits already spent stay spent. A second call answers 404.\n"
-                  "Needs an admin API key. A connected app (OAuth) never has one: it is refused with code "
-                  "admin_only and told where to delete instead.")
+                  "Needs an admin API key: any other is refused with code admin_only and told where to delete "
+                  "instead.")
 def delete_project(project_id: ProjectId,
                    confirm_name: Annotated[str, Field(
                        description="The project's name, exactly as get_project shows it.")]) -> DeleteOut:
@@ -2795,9 +2865,8 @@ def delete_project(project_id: ProjectId,
       annotations=_acts(destructive=True, idempotent=True, open_world=False),
       description="Archive a project: it stops running, no longer counts toward the plan's projects, and is deleted "
                   "for good after 30 days unless someone restores it in the MeshArc app.\n"
-                  "Use it when the person wants a project gone and delete_project is refused with admin_only -- a "
-                  "connected app never has admin -- or to free a slot after create_project is refused with "
-                  "plan_limit. Nothing is lost on the day it is archived.\n"
+                  "Use it when the person wants a project gone, or to free a slot after create_project is refused "
+                  "with plan_limit. Nothing is lost on the day it is archived.\n"
                   "Inputs: project_id from list_projects. confirm_name must repeat the project's name exactly as "
                   "get_project shows it, or nothing is archived.\n"
                   "Effect: it answers with the project, archived true and purgeAt the day it goes. Archiving twice "
@@ -3354,7 +3423,7 @@ def _transport_security(public_url):
 
 
 def authorize(issuer, public, secret, agents=True):
-    """The hosted server: the same seventeen tools, with OAuth attached.
+    """The hosted server: the same tools but ADMIN_TOOLS, with OAuth attached.
 
     A server of its own rather than the stdio one with auth bolted on after
     the fact. `token_verifier` and `auth` are constructor arguments, and
@@ -3377,6 +3446,7 @@ def authorize(issuer, public, secret, agents=True):
     verifier = _IntrospectionVerifier(issuer, public, secret)
     server = _build(
         agents=agents,
+        hosted=True,
         token_verifier=verifier,
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(issuer),
@@ -3386,6 +3456,8 @@ def authorize(issuer, public, secret, agents=True):
             # for another resource would be accepted here.
             validate_token_resource=True,
         ),
+        lifespan=_hosted_pool,
+        middleware=[_workspace_share],
     )
     return verifier
 
